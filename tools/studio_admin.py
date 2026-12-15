@@ -7,6 +7,9 @@ module gets and nothing else does.
 
 Verified against the live deployment (2026-09-01):
   POST /api/v1/auth/login                        {"email","password"} -> {"access_token"}
+                                                 or, with 2FA on (seen 2026-12-15),
+                                                 {two_factor_required, challenge_id, expires_in}
+  POST /api/v1/auth/login/verify                 {"challenge_id","code"} -> {"access_token"}
   GET  /api/v1/conversation-summaries            ?tenant_id&start_date&end_date&limit&offset
                                                  &bot_id&q&include_test -> {items,total,limit,offset}
   GET  /api/v1/conversation-summaries/{id}/transcript?tenant_id
@@ -21,12 +24,25 @@ a quiet day rather than a bad query. Always send full ISO-8601 bounds; `day_boun
 below is the only supported way to build them.
 
 The token is never written to disk. Each process logs in once and holds it in memory.
+
+SIGN-IN CODE: when Studio emails a 6-digit code, login prints `OTP REQUIRED since <UTC>`.
+In a terminal it then prompts for the code. Without one (an agent or a background run) it
+waits for the code in a file, `.studio_otp` in the repo root (override: STUDIO_OTP_FILE),
+and deletes that file as soon as it is read:
+    printf '%s' <code> > .studio_otp
 """
 
 from __future__ import annotations
 
+import base64
+import getpass
+import json
 import os
+import sys
+import threading
+import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
@@ -62,6 +78,67 @@ def day_bounds(day: str) -> tuple[str, str]:
     return d.strftime("%Y-%m-%dT%H:%M:%SZ"), end.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _otp_file() -> Path:
+    return Path(os.environ.get("STUDIO_OTP_FILE")
+                or Path(__file__).resolve().parent.parent / ".studio_otp")
+
+
+def _read_code(since: str, expires_in: int) -> str:
+    """The emailed code: prompted in a terminal, otherwise read from the code file."""
+    print(f"OTP REQUIRED since {since}", flush=True)
+    if sys.stdin is not None and sys.stdin.isatty():
+        return getpass.getpass("Agent Studio sign-in code: ").strip()
+    path = _otp_file()
+    print(f"waiting up to {expires_in}s for the code in {path}", flush=True)
+    deadline = time.monotonic() + expires_in
+    while time.monotonic() < deadline:
+        if path.exists():
+            code = path.read_text(encoding="utf-8").strip()
+            if len(code) == 6 and code.isdigit():      # else: still being written
+                path.unlink()
+                return code
+        time.sleep(1)
+    raise RuntimeError("OTP FAILED: no sign-in code was supplied in time.")
+
+
+def _login(client: httpx.Client, email: str, password: str) -> str:
+    _otp_file().unlink(missing_ok=True)                # never submit a stale code
+    since = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    r = client.post("/auth/login", json={"email": email, "password": password})
+    if r.status_code == 401:
+        raise RuntimeError("Studio login rejected the credentials in .env (401).")
+    r.raise_for_status()
+    d = r.json()
+    if d.get("two_factor_required") and d.get("challenge_id"):
+        code = _read_code(since, int(d.get("expires_in") or 300))
+        r = client.post("/auth/login/verify",
+                        json={"challenge_id": d["challenge_id"], "code": code})
+        if r.status_code != 200:
+            raise RuntimeError(f"OTP FAILED: the code was refused (HTTP {r.status_code}): "
+                               f"wrong, used or expired. Run again for a new one.")
+        d = r.json()
+        print("OTP OK", flush=True)
+    token = d.get("access_token")
+    if not token:
+        raise RuntimeError(f"login returned no access_token: keys={list(d)}")
+    return token
+
+
+def _expiry(token: str) -> float:
+    """The JWT's `exp`, or 0 when unreadable (then the token is not reused)."""
+    try:
+        part = token.split(".")[1]
+        return float(json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))["exp"])
+    except Exception:
+        return 0.0
+
+
+# One login per process: a script that opens StudioAdmin several times must not ask for a
+# new emailed code each time. In memory only.
+_session: dict = {"token": None, "exp": 0.0}
+_session_lock = threading.Lock()
+
+
 class StudioAdmin:
     def __init__(self, timeout: float = 60.0):
         email = os.environ.get("STUDIO_EMAIL")
@@ -72,14 +149,11 @@ class StudioAdmin:
                 "them to read another tenant's history. The widget AGENT_API_KEY cannot."
             )
         self._c = httpx.Client(base_url=BASE, timeout=timeout)
-        r = self._c.post("/auth/login", json={"email": email, "password": password})
-        if r.status_code == 401:
-            raise RuntimeError("Studio login rejected the credentials in .env (401).")
-        r.raise_for_status()
-        token = r.json().get("access_token")
-        if not token:
-            raise RuntimeError(f"login returned no access_token: keys={list(r.json())}")
-        self._c.headers["authorization"] = f"Bearer {token}"
+        with _session_lock:
+            if not _session["token"] or time.time() > _session["exp"] - 60:
+                token = _login(self._c, email, password)
+                _session.update(token=token, exp=_expiry(token))
+            self._c.headers["authorization"] = f"Bearer {_session['token']}"
 
     def get(self, path: str, **params):
         r = self._c.get(path, params={k: v for k, v in params.items() if v is not None})

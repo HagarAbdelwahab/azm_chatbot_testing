@@ -24,6 +24,8 @@ Create a `.env` file in the repo root. It is gitignored, so never commit it.
 | `ANTHROPIC_API_KEY` | `judge.py`, `-m tickets`, `run_conversations.py judge` | LLM judge. Without it, graded tests skip and `judge` grades nothing |
 | `JUDGE_MODEL` *(optional)* | `judge.py` | Override the judge model |
 
+**Studio sign-in code.** Studio emails a 6-digit code at login. In a terminal the tools prompt for it. In a background or agent run they print `OTP REQUIRED since <UTC>` and wait for `printf '%s' <code> > .studio_otp` (git-ignored, deleted once read; override the path with `STUDIO_OTP_FILE`). Each process asks once.
+
 Tenant aliases accepted by every `--tenant` flag: `restricted` (**production**), `testing`, `insaf`, `test`.
 
 ---
