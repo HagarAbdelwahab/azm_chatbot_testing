@@ -34,6 +34,13 @@ are actually about.
 
 ## Hard-won specifics
 
+- **Sign-in has a code step (since Dec 2026).** After Sign In, the page swaps the form
+  for a 6-digit field `#login-code` (placeholder `000000`) and one submit button
+  (Verify). Code email: `notifications-noreply@azm.com`, subject
+  `Your Agent Studio sign-in code`, "expires in 5 minutes and works once". Each Sign In
+  sends a new code, so only the newest email after that click is valid. `login.sh`
+  splits into two calls around it; see SKILL.md step 1.
+
 - **Session is cwd-bound.** `.playwright-cli/` lives in the working directory. Mixed cwd
   = "browser is not open", silently, mid-script.
 - **No tenant selected → 404 + blank page.** Not a bad agent id. See <tenant>.

@@ -11,12 +11,33 @@ allowed-tools:
 
 Drives the Studio playground (`/dashboard/agents/<id>?tab=test`), not the widget. It shows real source filenames and Quality/Faithfulness scores, but it **ignores the rollout %** and is not saved or billed. Always say so. This is collection, not grading.
 
-## 1. Log in + scope the tenant (one command, from the repo root)
+## 1. Log in (email + password + emailed code) and scope the tenant, from the repo root
+Studio now asks for a 6-digit sign-in code after the password. The code is emailed to the user's Outlook. `.env` keeps `STUDIO_URL`, `STUDIO_EMAIL`, `STUDIO_PASSWORD`; the code is never stored.
+
+**1a. Email + password**
 ```bash
 cd "$(git rev-parse --show-toplevel)"
 .claude/skills/test-chatbot-studio/login.sh Tarekat-Testing    # or Tarekat-Restricted, etc.
 ```
-It prints one line. **Never log in by hand with `playwright-cli fill`**: that echoes the email and password into the transcript. The tenant must own the agent; a blank page or a 404 means the wrong tenant (`references/gotchas.md` has the tenant ids).
+- `OTP REQUIRED since <UTC time>` (exit 2): go to 1b. The browser waits on the code screen.
+- `studio   logged in · …` (exit 0): no code was asked; skip to step 2.
+- `LOGIN FAILED …`: stop and report it. Do not retry the password.
+
+**1b. Fetch the code from Outlook** (Outlook connector, `outlook_email_search`):
+- `sender`: `notifications-noreply@azm.com`
+- `query`: `"Your Agent Studio sign-in code"`
+- `afterDateTime`: the `<UTC time>` printed in 1a
+- Pick the newest result with subject exactly `Your Agent Studio sign-in code` and `receivedDateTime` after that time. Take the 6 digits after `finish signing in:` in its summary (read the message with `read_resource` only if the summary is cut).
+- Nothing yet: search again every ~10 s, up to 60 s. Still nothing: stop and tell the user.
+- Never use an older code, and never a `Your sign-in code` email from another sender (Performance Management sends look-alikes).
+
+**1c. Enter the code** (within 5 minutes; it works once):
+```bash
+printf '%s' "<6-digit code>" | .claude/skills/test-chatbot-studio/login.sh --otp Tarekat-Testing
+```
+Prints `studio   logged in · active tenant …`. On `OTP FAILED` (wrong, used or expired code), rerun 1a for a new code, at most once, then stop and report.
+
+**Never log in by hand with `playwright-cli fill`**: that echoes the email and password into the transcript. Do not repeat the code in the report. The tenant must own the agent; a blank page or a 404 means the wrong tenant (`references/gotchas.md` has the tenant ids).
 
 ## 2. Run (same directory: the browser session is cwd-bound)
 ```bash

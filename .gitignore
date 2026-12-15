@@ -13,3 +13,5 @@ data/tickets_prepared_*.csv
 
 # Real production transcripts — never commit
 data/prod_pulls/
+.DS_Store
+.agents/
